@@ -11,6 +11,29 @@ COPY bridge-eval/go.mod bridge-eval/*.go ./
 RUN GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" \
     go build -trimpath -ldflags='-s -w' -o /out/bridge-eval .
 
+# --- lyrebird builder ------------------------------------------------------
+# Cross-compiles lyrebird from the Tor Project GitLab tag. Alpine 3.24, 3.25
+# and edge still ship 0.8.1-r7, whose Go 1.26.9 build carries HIGH/CRITICAL
+# findings (pion/dtls v3.0.4 and others). 0.10.2 updates those modules.
+# The source is pinned to the tag and the commit it must resolve to.
+# GOTOOLCHAIN=local keeps the compile on this image's Go.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS lyrebird-build
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+ARG LYREBIRD_VERSION=0.10.2
+ARG LYREBIRD_COMMIT=0b5d00a0abb2ba558b242713be19a96b377a64fd
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+RUN apk add --no-cache git ca-certificates \
+    && git clone --depth 1 --branch "$LYREBIRD_VERSION" \
+        https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git . \
+    && test "$(git rev-parse HEAD)" = "$LYREBIRD_COMMIT"
+RUN mkdir -p /out \
+    && GOOS="${TARGETOS:-linux}" GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" \
+    go build -trimpath -ldflags="-s -w -X main.lyrebirdVersion=${LYREBIRD_VERSION}" \
+    -o /out/lyrebird ./cmd/lyrebird
+
 FROM alpine:3.25.1
 
 LABEL org.opencontainers.image.source="https://github.com/sureserverman/tor-socat"
@@ -25,17 +48,6 @@ ENV APP_USER=app
 ENV APP_DIR="/$APP_USER"
 ENV DATA_DIR="$APP_DIR/data"
 ENV CONF_DIR="$APP_DIR/conf"
-
-# lyrebird release pin, from the stable v3.24/community repository that
-# matches the alpine base above (edge's riscv64 index lagged its other
-# arches, so an edge pin could not build all four platforms). Bump when
-# v3.24 ships a new `0.8.1-rN` revision, and move the repository with the
-# base image's minor version. The version is hard-pinned (`=`) on the apk
-# add line, so a moved repository fails the build with
-# `breaks: world[lyrebird=…]` instead of shipping an unpinned package.
-# Override at build time with `--build-arg LYREBIRD_VERSION=…` to test a
-# bump without committing.
-ARG LYREBIRD_VERSION=0.8.1-r7
 
 RUN apk add --no-cache ca-certificates
 
@@ -80,8 +92,6 @@ WORKDIR $APP_DIR
 RUN apk -U --no-cache upgrade \
     && apk add --no-cache tor socat bind-tools tini \
     && apk add --no-cache --virtual .setcap-deps libcap \
-    && apk add --no-cache "lyrebird=${LYREBIRD_VERSION}" \
-        --repository=https://dl-cdn.alpinelinux.org/alpine/v3.24/community/ \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f /usr/bin/socat)" \
     && getcap "$(readlink -f /usr/bin/socat)" | grep -q cap_net_bind_service \
     && apk del .setcap-deps
@@ -90,6 +100,7 @@ COPY --chown=root:root torrc /etc/tor/
 COPY --chown=root:root --chmod=755 start.sh /bin/
 COPY --chown=root:root --chmod=755 route-probe.sh /usr/local/bin/nice-dns-route-probe
 COPY --from=bridge-eval-build --chown=root:root --chmod=755 /out/bridge-eval /bin/bridge-eval
+COPY --from=lyrebird-build --chown=root:root --chmod=755 /out/lyrebird /usr/bin/lyrebird
 
 # Healthy only when an authenticated DNS response comes back through the
 # legacy listener: nice-dns-route-probe verifies the certificate chain and the

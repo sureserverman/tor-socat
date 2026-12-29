@@ -9,8 +9,7 @@
 #
 # Podman must work from the calling shell (on the laptop: run it through
 # systemd-run --user, see the task notes). LYREBIRD_VERSION, when set, is
-# passed to the build (the Dockerfile pins a v3.24/community release, which
-# the repository drops when it moves on).
+# passed to the build (the Dockerfile pins the upstream lyrebird tag).
 
 set -u
 
@@ -107,6 +106,7 @@ request_restart() {
 echo "Building $IMAGE..."
 BUILD_ARGS=()
 [ -n "${LYREBIRD_VERSION:-}" ] && BUILD_ARGS+=(--build-arg "LYREBIRD_VERSION=$LYREBIRD_VERSION")
+[ -n "${LYREBIRD_COMMIT:-}" ] && BUILD_ARGS+=(--build-arg "LYREBIRD_COMMIT=$LYREBIRD_COMMIT")
 if ! podman build -q "${BUILD_ARGS[@]}" -t "$IMAGE" . >/dev/null; then
     echo "FAIL build: podman build failed"
     exit 1
